@@ -1,0 +1,1647 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>金蝉脱壳</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body {
+  background:#0a0a14;
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  height:100vh;
+  overflow:hidden;
+  font-family:'Courier New',monospace;
+  touch-action:none;
+  -webkit-touch-callout:none;
+  -webkit-user-select:none;
+  user-select:none;
+}
+#wrap { position:relative; }
+canvas {
+  display:block;
+  image-rendering:pixelated;
+  image-rendering:crisp-edges;
+  border:2px solid #1a3a2a;
+  border-radius:4px;
+}
+#touch-controls {
+  display:none;
+  position:absolute;
+  bottom:4px;
+  left:0;right:0;
+  justify-content:space-between;
+  padding:0 8px;
+  pointer-events:none;
+}
+#touch-controls .dpad {
+  display:grid;
+  grid-template-columns:48px 48px 48px;
+  grid-template-rows:48px 48px 48px;
+  gap:2px;
+  pointer-events:auto;
+}
+#touch-controls .dpad button {
+  background:rgba(255,255,255,0.12);
+  border:1px solid rgba(255,255,255,0.2);
+  border-radius:6px;
+  color:#fff;
+  font-size:20px;
+  cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+}
+#touch-controls .dpad button:active { background:rgba(255,255,255,0.3); }
+#touch-controls .dpad .empty { background:none; border:none; }
+#touch-controls .actions {
+  display:flex;
+  gap:8px;
+  pointer-events:auto;
+  align-items:flex-end;
+}
+#touch-controls .actions button {
+  width:56px; height:56px;
+  border-radius:50%;
+  background:rgba(255,200,50,0.15);
+  border:1px solid rgba(255,200,50,0.3);
+  color:#ffc832;
+  font-size:13px;
+  font-weight:bold;
+  cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+}
+#touch-controls .actions button:active { background:rgba(255,200,50,0.35); }
+
+@media (pointer:coarse) {
+  #touch-controls { display:flex; }
+}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="touch-controls">
+    <div class="dpad">
+      <div class="empty"></div>
+      <button id="btn-up">▲</button>
+      <div class="empty"></div>
+      <button id="btn-left">◀</button>
+      <div class="empty"></div>
+      <button id="btn-right">▶</button>
+      <div class="empty"></div>
+      <button id="btn-down">▼</button>
+      <div class="empty"></div>
+    </div>
+    <div class="actions">
+      <button id="btn-action">动作</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ============================================================
+//  金蝉脱壳 · Golden Escape  —  HTML5 Canvas 原型
+//  游戏分辨率 320×200，渲染 2x → 640×400
+// ============================================================
+
+// ── 常量 ──────────────────────────────────────────────────
+const GW = 320, GH = 200, SCALE = 2;
+const canvas = document.getElementById('c');
+canvas.width  = GW * SCALE;
+canvas.height = GH * SCALE;
+const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+// 离屏画布 (320×200 游戏世界)
+const off = document.createElement('canvas');
+off.width = GW; off.height = GH;
+const ox = off.getContext('2d');
+ox.imageSmoothingEnabled = false;
+
+// ── 输入 ──────────────────────────────────────────────────
+const keys = {};
+window.addEventListener('keydown', e => { keys[e.key] = true; keys[e.code] = true; e.preventDefault(); });
+window.addEventListener('keyup',   e => { keys[e.key] = false; keys[e.code] = false; e.preventDefault(); });
+
+// 触屏虚拟按键
+let touchInput = { up:false, down:false, left:false, right:false, action:false };
+function setupTouchBtn(id, key) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener('pointerdown', e => { touchInput[key] = true; e.preventDefault(); });
+  el.addEventListener('pointerup',   e => { touchInput[key] = false; e.preventDefault(); });
+  el.addEventListener('pointerleave', e => { touchInput[key] = false; });
+}
+setupTouchBtn('btn-up', 'up');
+setupTouchBtn('btn-down', 'down');
+setupTouchBtn('btn-left', 'left');
+setupTouchBtn('btn-right', 'right');
+setupTouchBtn('btn-action', 'action');
+
+function inputUp()    { return keys['ArrowUp']    || keys['KeyW'] || touchInput.up; }
+function inputDown()  { return keys['ArrowDown']  || keys['KeyS'] || touchInput.down; }
+function inputLeft()  { return keys['ArrowLeft']  || keys['KeyA'] || touchInput.left; }
+function inputRight() { return keys['ArrowRight'] || keys['KeyD'] || touchInput.right; }
+function inputAction(){ return keys[' '] || keys['Space'] || keys['Enter'] || touchInput.action; }
+function inputAny()   { return inputUp() || inputDown() || inputLeft() || inputRight() || inputAction(); }
+
+// ── 像素绘图工具 ──────────────────────────────────────────
+function pset(x, y, color) { ox.fillStyle = color; ox.fillRect(Math.floor(x), Math.floor(y), 1, 1); }
+function prect(x, y, w, h, color) { ox.fillStyle = color; ox.fillRect(Math.floor(x), Math.floor(y), w, h); }
+function ptext(text, x, y, color, size) {
+  ox.fillStyle = color;
+  ox.font = `${size||7}px monospace`;
+  ox.fillText(text, x, y);
+}
+function ptextC(text, x, y, color, size) {
+  ox.fillStyle = color;
+  ox.font = `${size||7}px monospace`;
+  const m = ox.measureText(text);
+  ox.fillText(text, Math.floor(x - m.width/2), y);
+}
+
+// 像素精灵绘制函数
+function drawCicadaNymph(x, y, frame) {
+  // 知了龟若虫: 5×7 像素
+  const c1 = '#8B6914', c2 = '#6B4F12', c3 = '#3D2B0A';
+  prect(x+1, y,   3,1, c1);
+  prect(x,   y+1, 5,5, c1);
+  prect(x,   y+3, 5,1, c2);
+  prect(x+1, y+5, 3,1, c1);
+  // 眼睛
+  pset(x+1, y+2, c3); pset(x+3, y+2, c3);
+  // 前爪 (挖掘态根据frame摆动)
+  const clawOff = frame % 2 === 0 ? 0 : 1;
+  prect(x-1, y+2+clawOff, 2,1, c2);
+  prect(x+5, y+2+clawOff, 2,1, c2);
+}
+
+function drawCicadaAdult(x, y, frame) {
+  // 成虫: 6×8 像素
+  const body = '#3D2B0A', wing = '#AADDFF', wingEdge = '#88BBEE';
+  // 翅膀
+  prect(x-4, y-2, 5,5, wing);  prect(x+3, y-2, 5,5, wing);
+  prect(x-4, y-2, 5,1, wingEdge); prect(x+3, y-2, 5,1, wingEdge);
+  // 身体
+  prect(x, y, 4,7, body);
+  prect(x+1, y+1, 2,2, '#5a3a1a');
+  // 眼睛
+  pset(x+1, y, '#FF4444'); pset(x+3, y, '#FF4444');
+  // 翅膀闪动 (偶数帧)
+  if (frame % 4 < 2) {
+    prect(x-2, y-1, 3,1, wingEdge);
+    prect(x+5, y-1, 3,1, wingEdge);
+  }
+}
+
+function drawHuman(x, y, dir, frame) {
+  // 小人: 5×9 像素
+  const body = '#334466', head = '#FFDDBB', light = '#FFFF88';
+  prect(x+1, y, 3,3, head);     // 头
+  prect(x+1, y+3, 3,4, body);   // 身体
+  prect(x,   y+4, 6,2, body);   // 手臂
+  // 腿 (交替摆动)
+  const legOff = frame % 2;
+  prect(x+1, y+7, 1,2, '#222244');
+  prect(x+3, y+7, 1,2, '#222244');
+  // 手电筒
+  const fx = dir > 0 ? x+5 : x-2;
+  prect(fx, y+3, 2,4, '#555');
+  // 光束 (需在外部绘制扇形)
+}
+
+function drawAnt(x, y, frame) {
+  prect(x, y, 3,2, '#1a1a1a');
+  prect(x, y-1, 2,1, '#1a1a1a');
+  pset(x+1, y-1, '#440000');
+}
+
+function drawTree(x, groundY, height, width) {
+  // 树干
+  const bark = '#5D3A1A', bark2 = '#4A2E14';
+  for (let yy = groundY - height; yy < groundY; yy++) {
+    const c = (yy % 8 < 4) ? bark : bark2;
+    prect(x, yy, width, 1, c);
+  }
+  // 树根 (地下)
+  prect(x-1, groundY, width+2, 3, '#3D2B0A');
+  // 树冠
+  const crownY = groundY - height;
+  const crownColors = ['#1a4a1a', '#1a5520', '#184418', '#1a4a1a'];
+  for (let i = 0; i < 5; i++) {
+    const cx = x + Math.floor(Math.sin(i*1.5)*6) - 4;
+    const cy = crownY - 3 + Math.floor(Math.cos(i*2)*3);
+    prect(cx, cy, 12+Math.floor(Math.random()*4), 8+Math.floor(Math.random()*3), crownColors[i%4]);
+  }
+}
+
+// ── 随机工具 ──────────────────────────────────────────────
+function rand(min, max) { return Math.floor(Math.random() * (max - min + 1)) + min; }
+function randf(min, max) { return Math.random() * (max - min) + min; }
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// ── 粒子系统 ──────────────────────────────────────────────
+let particles = [];
+function spawnParticles(x, y, count, color, speed) {
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      x, y,
+      vx: randf(-speed, speed),
+      vy: randf(-speed*1.5, speed*0.5),
+      life: rand(10, 25),
+      color
+    });
+  }
+}
+function updateParticles() {
+  for (let i = particles.length-1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy;
+    p.vy += 0.1;
+    p.life--;
+    if (p.life <= 0) particles.splice(i,1);
+  }
+}
+function drawParticles() {
+  for (const p of particles) {
+    const alpha = clamp(p.life / 25, 0, 1);
+    ox.globalAlpha = alpha;
+    pset(Math.floor(p.x), Math.floor(p.y), p.color);
+  }
+  ox.globalAlpha = 1;
+}
+
+// ── 音效模拟 (视觉反馈) ──────────────────────────────────
+let screenShake = 0;
+let flashAlpha = 0;
+function triggerShake(n) { screenShake = Math.max(screenShake, n); }
+function triggerFlash() { flashAlpha = 0.4; }
+
+// ── 排行榜存储 ────────────────────────────────────────────
+function loadLeaderboard() {
+  try {
+    const d = localStorage.getItem('cicada_leaderboard');
+    return d ? JSON.parse(d) : [];
+  } catch(e) { return []; }
+}
+function saveLeaderboard(data) {
+  try {
+    localStorage.setItem('cicada_leaderboard', JSON.stringify(data));
+  } catch(e) {}
+}
+function addToLeaderboard(entry) {
+  const lb = loadLeaderboard();
+  lb.push({...entry, timestamp: Date.now()});
+  // 排序: 先按 stage 降序, 同 stage 按该阶段积分降序
+  lb.sort((a,b) => {
+    if (b.highestStage !== a.highestStage) return b.highestStage - a.highestStage;
+    const sa = a.scores[a.highestStage - 1] || 0;
+    const sb = b.scores[b.highestStage - 1] || 0;
+    if (sb !== sa) return sb - sa;
+    // 回溯比较
+    for (let i = a.highestStage - 2; i >= 0; i--) {
+      if ((b.scores[i]||0) !== (a.scores[i]||0)) return (b.scores[i]||0) - (a.scores[i]||0);
+    }
+    return 0;
+  });
+  // 只保留前50条
+  saveLeaderboard(lb.slice(0, 50));
+  return lb;
+}
+
+// ── 场景状态机 ────────────────────────────────────────────
+let currentScene = null;
+let sceneData = {}; // 场景间传递数据
+
+function switchScene(SceneClass, data) {
+  sceneData = data || {};
+  if (currentScene && currentScene.onExit) currentScene.onExit();
+  currentScene = new SceneClass();
+  if (currentScene.onEnter) currentScene.onEnter(sceneData);
+}
+
+// ── 按钮检测 ──────────────────────────────────────────────
+function buttonHit(bx, by, bw, bh) {
+  return bx <= GW/2 + 2 && bx + bw >= GW/2 - 2 && by <= GH/2 + 2 && by + bh >= GH/2 - 2;
+}
+// 实际按钮检测用绝对坐标
+function checkButton(mx, my, x, y, w, h) {
+  return mx >= x && mx <= x+w && my >= y && my <= y+h;
+}
+
+// ============================================================
+//  标题场景
+// ============================================================
+class TitleScene {
+  constructor() {
+    this.frame = 0;
+    this.humans = [
+      { x: 40,  baseX: 40,  dir: 1, speed: 0.3, phase: 0 },
+      { x: 150, baseX: 150, dir: -1, speed: 0.4, phase: 1.5 },
+      { x: 260, baseX: 260, dir: 1, speed: 0.25, phase: 3 },
+    ];
+    this.cicadas = [
+      { treeX: 60,  y: 100, speed: 0.15, phase: 0 },
+      { treeX: 180, y: 80,  speed: 0.2,  phase: 2 },
+      { treeX: 240, y: 60,  speed: 0.12, phase: 4 },
+    ];
+    this.stars = [];
+    for (let i = 0; i < 30; i++) {
+      this.stars.push({ x: rand(0,GW), y: rand(0,80), bright: randf(0.3,1), twinkle: randf(0,Math.PI*2) });
+    }
+    this.btnStart  = { x: GW/2 - 40, y: 155, w: 80, h: 14 };
+    this.btnLeader = { x: GW/2 - 40, y: 172, w: 80, h: 14 };
+    this.titleY = 30;
+    this.titleBob = 0;
+  }
+
+  update(dt) {
+    this.frame++;
+    this.titleBob = Math.sin(this.frame * 0.03) * 2;
+
+    // 更新人类巡逻
+    for (const h of this.humans) {
+      h.x += h.dir * h.speed;
+      if (h.x > h.baseX + 60) h.dir = -1;
+      if (h.x < h.baseX - 60) h.dir = 1;
+    }
+
+    // 更新装饰知了龟
+    for (const c of this.cicadas) {
+      c.y -= c.speed;
+      if (c.y < 20) c.y = 120 + rand(0,30);
+    }
+
+    // 星星闪烁
+    for (const s of this.stars) {
+      s.twinkle += 0.02;
+    }
+
+    // 按钮点击
+    if (inputAction() && !this._prevAction) {
+      // 用简化的中心区域检测
+      if (this.btnStart.y <= GH/2 && this.btnStart.y + this.btnStart.h >= GH/2 - 10) {
+        // 更精确的检测通过鼠标位置，这里简化
+      }
+      switchScene(DigScene, {});
+    }
+    this._prevAction = inputAction();
+
+    // 更新粒子
+    updateParticles();
+  }
+
+  draw() {
+    // 天空
+    for (let y = 0; y < 120; y++) {
+      const t = y / 120;
+      const r = Math.floor(5 + t * 5);
+      const g = Math.floor(5 + t * 10);
+      const b = Math.floor(20 + t * 30);
+      prect(0, y, GW, 1, `rgb(${r},${g},${b})`);
+    }
+
+    // 星星
+    for (const s of this.stars) {
+      const alpha = 0.3 + Math.sin(s.twinkle) * 0.3 + 0.3;
+      ox.globalAlpha = clamp(alpha, 0.2, 1);
+      pset(s.x, s.y, '#FFFFFF');
+      if (s.bright > 0.7) pset(s.x+1, s.y, '#FFFFCC');
+    }
+    ox.globalAlpha = 1;
+
+    // 月亮
+    prect(260, 18, 14, 14, '#EEEEAA');
+    prect(264, 14, 6, 6, '#0a0a1a'); // 月牙
+
+    // 地面
+    prect(0, 120, GW, 80, '#0d1a0d');
+
+    // 远处的树 (背景)
+    for (let i = 0; i < 6; i++) {
+      const tx = i * 55 - 10;
+      const th = 50 + rand(0,30);
+      prect(tx + 25, 120 - th, 6, th, '#0a150a');
+    }
+
+    // 主要的树
+    drawTree(55, 120, 95, 8);
+    drawTree(130, 120, 85, 6);
+    drawTree(175, 120, 100, 9);
+    drawTree(250, 120, 80, 7);
+
+    // 装饰知了龟
+    for (const c of this.cicadas) {
+      if (c.y > 20 && c.y < 118) {
+        drawCicadaNymph(c.treeX + 2, c.y, this.frame);
+      }
+    }
+
+    // 人类
+    for (const h of this.humans) {
+      const hy = 118;
+      drawHuman(h.x, hy, h.dir, this.frame);
+      // 手电光束
+      const fx = h.dir > 0 ? h.x + 4 : h.x - 2;
+      const fy = hy + 4;
+      ox.fillStyle = 'rgba(255,255,150,0.12)';
+      ox.beginPath();
+      ox.moveTo(fx, fy);
+      const beamLen = 70;
+      const beamAngle = Math.sin(this.frame * 0.05 + h.phase) * 0.3;
+      ox.lineTo(fx + h.dir * beamLen, fy - beamLen * 0.6 + beamAngle * 40);
+      ox.lineTo(fx + h.dir * beamLen, fy + beamLen * 0.3 + beamAngle * 40);
+      ox.closePath();
+      ox.fill();
+      // 光束中心
+      ox.fillStyle = 'rgba(255,255,200,0.25)';
+      ox.beginPath();
+      ox.moveTo(fx, fy);
+      ox.lineTo(fx + h.dir * 50, fy - 25 + beamAngle * 30);
+      ox.lineTo(fx + h.dir * 50, fy + 10 + beamAngle * 30);
+      ox.closePath();
+      ox.fill();
+    }
+
+    // 标题
+    const ty = this.titleY + this.titleBob;
+    // 阴影
+    ptextC('金 蝉 脱 壳', GW/2 + 1, ty + 1, '#000000', 16);
+    // 主体
+    ptextC('金 蝉 脱 壳', GW/2, ty, '#FFD700', 16);
+    // 副标题
+    ptextC('夏夜求生', GW/2, ty + 14, '#88AA88', 7);
+
+    // 按钮
+    const bx = GW/2 - 40;
+    // 开始按钮
+    prect(bx-1, 154, 82, 15, '#1a3a1a');
+    prect(bx, 155, 80, 13, '#2a5a2a');
+    ptextC('开 始 游 戏', GW/2, 164, '#AAFFAA', 8);
+    // 排行榜按钮
+    prect(bx-1, 171, 82, 15, '#1a2a3a');
+    prect(bx, 172, 80, 13, '#2a3a5a');
+    ptextC('排 行 榜', GW/2, 181, '#AACCFF', 8);
+
+    // 底部提示
+    if (Math.floor(this.frame/30) % 2 === 0) {
+      ptextC('按空格或点击开始', GW/2, 194, '#667766', 6);
+    }
+
+    drawParticles();
+  }
+
+  onEnter() { this._prevAction = true; }
+  onExit() {}
+}
+
+// ============================================================
+//  阶段一：破土而出
+// ============================================================
+class DigScene {
+  constructor() {
+    this.frame = 0;
+    this.playerX = GW/2;
+    this.playerY = 175;
+    this.playerVX = 0;
+    this.playerVY = 0;
+    this.depth = 0;
+    this.maxDepth = 160; // 需要挖掘的总深度
+    this.score = 0;
+    this.antsAvoided = 0;
+
+    // 土壤网格 (每4像素一个格子)
+    this.soilCols = Math.ceil(GW / 4);
+    this.soilRows = Math.ceil(180 / 4);
+    this.soil = [];
+    for (let r = 0; r < this.soilRows; r++) {
+      this.soil[r] = [];
+      for (let c = 0; c < this.soilCols; c++) {
+        this.soil[r][c] = { dug: false, hardness: randf(0.3, 1) };
+      }
+    }
+
+    // 提前挖出一些通道作为起点
+    for (let r = 40; r < 44; r++) {
+      for (let c = 38; c < 44; c++) {
+        if (this.soil[r] && this.soil[r][c]) this.soil[r][c].dug = true;
+      }
+    }
+
+    // 蚂蚁巢穴 (3-5个)
+    this.antNests = [];
+    for (let i = 0; i < 4; i++) {
+      this.antNests.push({
+        x: rand(20, GW-20),
+        y: rand(40, 150),
+        r: rand(3,6),
+        active: true
+      });
+    }
+
+    // 蚂蚁实体
+    this.ants = [];
+    for (const nest of this.antNests) {
+      for (let i = 0; i < 3; i++) {
+        this.ants.push({
+          x: nest.x + rand(-nest.r, nest.r),
+          y: nest.y + rand(-nest.r, nest.r),
+          vx: randf(-0.3, 0.3),
+          vy: randf(-0.3, 0.3),
+          nest
+        });
+      }
+    }
+
+    // 树根指示器 (在地表上方)
+    this.roots = [];
+    for (let i = 0; i < 6; i++) {
+      this.roots.push({
+        x: 30 + i * 50 + rand(-15,15),
+        depth: rand(20,50)
+      });
+    }
+
+    this.exitX = GW/2;
+    this.exitY = 15;
+    this.phaseComplete = false;
+    this.phaseTimer = 0;
+    this._prevAction = true;
+  }
+
+  update(dt) {
+    this.frame++;
+    if (this.phaseComplete) {
+      this.phaseTimer++;
+      if (this.phaseTimer > 40) switchScene(ClimbScene, { score1: this.score, antsAvoided: this.antsAvoided });
+      return;
+    }
+
+    // 玩家移动
+    let mx = 0, my = 0;
+         if (inputUp())    my = -1;
+    else if (inputDown())  my =  0.5;
+    if (inputLeft())  mx = -1;
+    if (inputRight()) mx =  1;
+
+    // 挖掘速度受土壤硬度影响
+    const col = Math.floor(this.playerX / 4);
+    const row = Math.floor((this.playerY + my * 2) / 4);
+
+    if (my < 0 && row >= 0 && row < this.soilRows) {
+      const cell = this.soil[row]?.[col];
+      if (cell && !cell.dug) {
+        // 挖掘
+        cell.dug = true;
+        this.depth += cell.hardness;
+        this.score += Math.floor(cell.hardness * 10);
+        if (Math.random() < 0.3) spawnParticles(this.playerX, this.playerY, 1, '#8B6914', 0.5);
+        // 减慢移动
+        mx *= 0.5;
+        my *= cell.hardness;
+      }
+    }
+
+    this.playerX += mx * 1.2;
+    this.playerY += my * 1.5;
+    this.playerX = clamp(this.playerX, 5, GW-5);
+    this.playerY = clamp(this.playerY, 5, 180);
+
+    // 蚂蚁AI
+    for (const ant of this.ants) {
+      ant.x += ant.vx;
+      ant.y += ant.vy;
+      if (ant.x < ant.nest.x - ant.nest.r - 2 || ant.x > ant.nest.x + ant.nest.r + 2) ant.vx *= -1;
+      if (ant.y < ant.nest.y - ant.nest.r - 2 || ant.y > ant.nest.y + ant.nest.r + 2) ant.vy *= -1;
+      // 碰玩家
+      const dx = ant.x - this.playerX;
+      const dy = ant.y - this.playerY;
+      if (Math.abs(dx) < 4 && Math.abs(dy) < 4) {
+        this.antsAvoided++;
+        spawnParticles(ant.x, ant.y, 4, '#FF4444', 1);
+        triggerShake(3);
+        // 蚂蚁被吓退
+        ant.x = ant.nest.x + rand(-3,3);
+        ant.y = ant.nest.y + rand(-3,3);
+      }
+    }
+
+    // 检查是否到达地表
+    if (this.playerY <= 10) {
+      this.phaseComplete = true;
+      this.phaseTimer = 0;
+      this.score += 100;
+      spawnParticles(this.playerX, this.playerY, 15, '#FFD700', 2);
+    }
+
+    updateParticles();
+  }
+
+  draw() {
+    // 天空 (地表以上)
+    if (this.playerY < 30) {
+      prect(0, 0, GW, 30, '#1a2a3a');
+    }
+
+    // 地表线
+    prect(0, 10, GW, 2, '#2a4a2a');
+
+    // 土壤
+    for (let r = 0; r < this.soilRows; r++) {
+      for (let c = 0; c < this.soilCols; c++) {
+        const cell = this.soil[r][c];
+        if (!cell.dug) {
+          const px = c * 4, py = r * 4 + 10;
+          const shade = Math.floor(30 + cell.hardness * 35);
+          prect(px, py, 4, 4, `rgb(${shade+20},${Math.floor(shade*0.6)},${Math.floor(shade*0.2)})`);
+        }
+      }
+    }
+
+    // 树根
+    for (const root of this.roots) {
+      for (let d = 0; d < root.depth; d++) {
+        const alpha = 1 - d / root.depth;
+        ox.globalAlpha = alpha;
+        prect(root.x - 1, 12 + d, 3, 1, '#3D2B0A');
+      }
+      ox.globalAlpha = 1;
+    }
+
+    // 蚂蚁巢穴
+    for (const nest of this.antNests) {
+      prect(nest.x - nest.r, nest.y - nest.r, nest.r*2, nest.r*2, '#331111');
+      prect(nest.x - 1, nest.y - 1, 2, 2, '#661111');
+    }
+
+    // 蚂蚁
+    for (const ant of this.ants) {
+      drawAnt(ant.x, ant.y, this.frame);
+    }
+
+    // 玩家
+    drawCicadaNymph(this.playerX - 2, this.playerY - 3, this.frame);
+
+    // 粒子
+    drawParticles();
+
+    // 进度条
+    const progress = clamp(this.depth / this.maxDepth, 0, 1);
+    prect(5, GH-12, GW-10, 6, '#111');
+    prect(6, GH-11, Math.floor((GW-12) * progress), 4, '#8B6914');
+    ptext('出土进度', GW/2 - 16, GH-16, '#666', 6);
+
+    // 分数
+    ptext('分数:' + this.score, 6, GH-22, '#888', 6);
+
+    // 阶段完成
+    if (this.phaseComplete) {
+      prect(0, 0, GW, GH, 'rgba(0,0,0,0.5)');
+      ptextC('破土成功！', GW/2, GH/2 - 5, '#FFD700', 12);
+      ptextC('准备攀爬...', GW/2, GH/2 + 10, '#AAAAAA', 7);
+    }
+  }
+
+  onEnter() { this._prevAction = true; }
+  onExit() {}
+}
+
+// ============================================================
+//  阶段二：丛林攀爬
+// ============================================================
+class ClimbScene {
+  constructor() {
+    this.frame = 0;
+    this.treeX = GW/2 - 4;
+    this.treeW = 8;
+    this.playerX = GW/2;
+    this.playerY = 180;
+    this.playerVX = 0;
+    this.playerVY = 0;
+    this.height = 0;
+    this.maxHeight = 300;  // 需要爬到的高度
+    this.score = 0;
+    this.beamsDodged = 0;
+    this.closeCalls = 0;
+    this.alive = true;
+    this.caughtTimer = 0;
+
+    // 人类 (在地面巡逻，手电光向上照)
+    this.humans = [
+      { x: GW*0.2, dir: 1, speed: 0.35, beamAngle: 0, checkTimer: 0, alertLevel: 0 },
+      { x: GW*0.6, dir: -1, speed: 0.3, beamAngle: 0, checkTimer: 30, alertLevel: 0 },
+      { x: GW*0.85, dir: 1, speed: 0.28, beamAngle: 0, checkTimer: 60, alertLevel: 0 },
+    ];
+
+    // 蚂蚁 (在树干上巡逻)
+    this.ants = [];
+    for (let i = 0; i < 5; i++) {
+      this.ants.push({
+        y: rand(30, 160),
+        vy: randf(-0.2, 0.2) || 0.1,
+        x: this.treeX + rand(-2, this.treeW+1)
+      });
+    }
+
+    // 鸟类
+    this.birds = [];
+    this.birdTimer = 0;
+
+    this.phaseComplete = false;
+    this.phaseTimer = 0;
+    this._prevAction = true;
+  }
+
+  update(dt) {
+    this.frame++;
+    if (!this.alive) {
+      this.caughtTimer++;
+      if (this.caughtTimer > 50) switchScene(ResultScene, {
+        stage: 2, scores: [sceneData.score1||0, this.score, 0, 0],
+        beamsDodged: this.beamsDodged, closeCalls: this.closeCalls, alive: false
+      });
+      return;
+    }
+    if (this.phaseComplete) {
+      this.phaseTimer++;
+      if (this.phaseTimer > 50) switchScene(MoltScene, {
+        score1: sceneData.score1||0, score2: this.score,
+        beamsDodged: this.beamsDodged, closeCalls: this.closeCalls
+      });
+      return;
+    }
+
+    // 玩家移动
+    let mx = 0, my = 0;
+         if (inputUp())    my = -1;
+    else if (inputDown())  my =  0.5;
+    if (inputLeft())  mx = -0.8;
+    if (inputRight()) mx =  0.8;
+
+    this.playerX += mx;
+    this.playerY += my;
+    // 限制在树干附近
+    this.playerX = clamp(this.playerX, this.treeX - 10, this.treeX + this.treeW + 8);
+    this.playerY = clamp(this.playerY, 10, 190);
+    this.height = 190 - this.playerY;
+    this.score = Math.floor(this.height * 2) + this.beamsDodged * 20 + this.closeCalls * 10;
+
+    // 更新人类
+    for (const h of this.humans) {
+      h.x += h.dir * h.speed;
+      if (h.x < 20 || h.x > GW - 20) h.dir *= -1;
+      h.beamAngle = Math.sin(this.frame * 0.03 + h.x * 0.01) * 0.4;
+
+      // 检查: 人类是否在检查树干
+      h.checkTimer--;
+      if (h.checkTimer <= 0) {
+        h.checkTimer = rand(40, 100);
+        // 蹲下检查
+      }
+
+      // 光束是否照到玩家
+      const hGroundY = 192;
+      const fx = h.x;
+      const fy = hGroundY;
+      const beamDir = -1; // 向上
+      const beamX = fx + Math.sin(h.beamAngle) * 50;
+      const beamY = fy - 80;
+
+      // 简化: 检查玩家是否在光束三角区内
+      const px = this.playerX, py = this.playerY;
+      // 光束大致覆盖 fx±30 向上 80 的区域
+      const beamLeft  = fx - 8 + Math.sin(h.beamAngle) * 20;
+      const beamRight = fx + 8 + Math.sin(h.beamAngle) * 20;
+
+      if (px > beamLeft && px < beamRight && py > fy - 85 && py < fy) {
+        // 在光束中!
+        h.alertLevel += 0.05;
+        if (h.alertLevel > 1) {
+          // 被抓住!
+          this.alive = false;
+          this.caughtTimer = 0;
+          spawnParticles(px, py, 10, '#FF6644', 2);
+          triggerShake(5);
+          triggerFlash();
+        }
+      } else {
+        h.alertLevel = Math.max(0, h.alertLevel - 0.01);
+      }
+    }
+
+    // 蚂蚁移动
+    for (const ant of this.ants) {
+      ant.y += ant.vy;
+      if (ant.y < 15 || ant.y > 185) ant.vy *= -1;
+      // 检查碰撞
+      if (Math.abs(ant.x - this.playerX) < 4 && Math.abs(ant.y - this.playerY) < 4) {
+        spawnParticles(ant.x, ant.y, 3, '#FF4444', 1);
+        triggerShake(2);
+        ant.y += ant.vy * 20; // 弹开
+        this.closeCalls++;
+      }
+    }
+
+    // 鸟类
+    this.birdTimer++;
+    if (this.birdTimer > rand(80, 150)) {
+      this.birdTimer = 0;
+      this.birds.push({
+        x: rand(0,1) < 0.5 ? -10 : GW+10,
+        y: rand(20, 80),
+        vx: rand(0,1) < 0.5 ? 2 : -2,
+        vy: 0
+      });
+    }
+    for (let i = this.birds.length-1; i >= 0; i--) {
+      const b = this.birds[i];
+      b.x += b.vx;
+      b.y += b.vy;
+      if (Math.abs(b.x - this.playerX) < 6 && Math.abs(b.y - this.playerY) < 6) {
+        spawnParticles(b.x, b.y, 5, '#FFFFFF', 2);
+        triggerShake(4);
+        this.birds.splice(i,1);
+        this.closeCalls++;
+      }
+      if (b.x < -20 || b.x > GW+20) this.birds.splice(i,1);
+    }
+
+    // 检查是否到达顶部
+    if (this.playerY <= 15) {
+      this.phaseComplete = true;
+      this.phaseTimer = 0;
+      this.score += 200;
+      spawnParticles(this.playerX, this.playerY, 15, '#FFD700', 2);
+    }
+
+    updateParticles();
+  }
+
+  draw() {
+    // 夜空背景
+    for (let y = 0; y < GH; y++) {
+      const t = y / GH;
+      const r = Math.floor(3 + t * 8);
+      const g = Math.floor(3 + t * 12);
+      const b = Math.floor(12 + t * 25);
+      prect(0, y, GW, 1, `rgb(${r},${g},${b})`);
+    }
+
+    // 远处的树 (剪影)
+    for (let i = 0; i < 5; i++) {
+      const tx = i * 70 + rand(0,15);
+      prect(tx, 30, 5, 170, '#051005');
+    }
+
+    // 主树干
+    drawTree(this.treeX, 195, 180, this.treeW);
+    // 树皮纹理
+    for (let y = 25; y < 190; y += 12) {
+      prect(this.treeX + 1, y + rand(0,5), this.treeW-2, 2, '#3D2010');
+    }
+
+    // 地面
+    prect(0, 190, GW, 10, '#0d1a0d');
+
+    // 人类
+    for (const h of this.humans) {
+      const hy = 187;
+      drawHuman(h.x, hy, h.dir, this.frame);
+
+      // 手电光束
+      const fx = h.x + (h.dir > 0 ? 3 : -3);
+      const fy = hy + 3;
+      ox.fillStyle = 'rgba(255,255,150,0.15)';
+      ox.beginPath();
+      ox.moveTo(fx, fy);
+      const spread = 0.4 + Math.sin(h.beamAngle) * 0.3;
+      ox.lineTo(fx - 12 + h.beamAngle * 15, fy - 85);
+      ox.lineTo(fx + 12 + h.beamAngle * 15, fy - 85);
+      ox.closePath();
+      ox.fill();
+      // 光束中心亮区
+      ox.fillStyle = 'rgba(255,255,200,0.2)';
+      ox.beginPath();
+      ox.moveTo(fx, fy);
+      ox.lineTo(fx - 5 + h.beamAngle * 10, fy - 85);
+      ox.lineTo(fx + 5 + h.beamAngle * 10, fy - 85);
+      ox.closePath();
+      ox.fill();
+
+      // 警戒指示器
+      if (h.alertLevel > 0.3) {
+        const ay = fy - 85 + h.alertLevel * 85;
+        prect(fx - 3, ay - 1, 6, 2, '#FF4444');
+      }
+    }
+
+    // 蚂蚁
+    for (const ant of this.ants) {
+      drawAnt(ant.x, ant.y, this.frame);
+    }
+
+    // 鸟类
+    for (const b of this.birds) {
+      prect(b.x-3, b.y-1, 6, 3, '#334');
+      prect(b.x-2, b.y-2, 4, 2, '#223');
+    }
+
+    // 玩家
+    const playerDrawY = this.playerY;
+    drawCicadaNymph(this.playerX - 2, playerDrawY - 3, this.frame);
+
+    drawParticles();
+
+    // 进度条
+    const progress = clamp(this.height / this.maxHeight, 0, 1);
+    prect(5, GH-12, GW-10, 6, '#111');
+    prect(6, GH-11, Math.floor((GW-12) * progress), 4, '#5D3A1A');
+    ptext('攀爬高度', GW/2 - 16, GH-16, '#666', 6);
+
+    // 分数 + 警戒
+    ptext('分:' + this.score, 6, GH-22, '#888', 6);
+    const totalAlert = this.humans.reduce((s,h) => s + h.alertLevel, 0);
+    if (totalAlert > 0.1) {
+      const alertColor = totalAlert > 0.8 ? '#FF4444' : totalAlert > 0.4 ? '#FFAA44' : '#888';
+      ptext('⚠ 警戒:' + Math.floor(totalAlert*100) + '%', GW-75, GH-22, alertColor, 6);
+    }
+
+    // 红光闪烁 (被照到时)
+    if (flashAlpha > 0) {
+      ox.globalAlpha = flashAlpha;
+      prect(0, 0, GW, GH, '#FF0000');
+      ox.globalAlpha = 1;
+      flashAlpha = Math.max(0, flashAlpha - 0.02);
+    }
+
+    if (!this.alive) {
+      prect(0, 0, GW, GH, 'rgba(255,0,0,0.3)');
+      ptextC('被抓住了！', GW/2, GH/2, '#FF4444', 14);
+    }
+    if (this.phaseComplete) {
+      prect(0, 0, GW, GH, 'rgba(0,0,0,0.5)');
+      ptextC('爬到树顶！', GW/2, GH/2 - 5, '#FFD700', 12);
+      ptextC('准备蜕皮...', GW/2, GH/2 + 10, '#AAAAAA', 7);
+    }
+  }
+
+  onEnter() { this._prevAction = true; }
+  onExit() {}
+}
+
+// ============================================================
+//  阶段三：金蝉脱壳 (QTE)
+// ============================================================
+class MoltScene {
+  constructor() {
+    this.frame = 0;
+    this.progress = 0;
+    this.maxProgress = 100;
+    this.qtePhase = 0; // 0:裂壳 1:抽翅 2:硬化
+    this.qteInput = 0;
+    this.qteTarget = 0;
+    this.qteTimer = 0;
+    this.qteSpeed = 1.5;
+    this.score = 0;
+    this.perfect = true;
+    this.interrupted = false;
+    this.interruptTimer = 0;
+    this.complete = false;
+    this.completeTimer = 0;
+    this.shakeAmount = 0;
+
+    // 威胁: 远处人类可能靠近
+    this.threatLevel = 0;
+    this.threatTimer = rand(60, 120);
+
+    this._prevLeft = false;
+    this._prevRight = false;
+    this._prevAction = true;
+  }
+
+  update(dt) {
+    this.frame++;
+    if (this.interrupted) {
+      this.interruptTimer++;
+      if (this.interruptTimer > 50) switchScene(ResultScene, {
+        stage: 3, scores: [sceneData.score1||0, sceneData.score2||0, this.score, 0],
+        perfect: false, interrupted: true
+      });
+      return;
+    }
+    if (this.complete) {
+      this.completeTimer++;
+      if (this.completeTimer > 60) switchScene(FlightScene, {
+        score1: sceneData.score1||0, score2: sceneData.score2||0, score3: this.score,
+        perfect: this.perfect
+      });
+      return;
+    }
+
+    // QTE 逻辑
+    this.qteTimer++;
+
+    if (this.qtePhase === 0) {
+      // 裂壳: 交替按左右
+      if (inputLeft() && !this._prevLeft) {
+        this.qteInput++;
+        this.progress += 3 + rand(0,2);
+        spawnParticles(this.playerX + rand(-2,2), this.playerY, 1, '#DDBB88', 0.5);
+      }
+      if (inputRight() && !this._prevRight) {
+        this.qteInput++;
+        this.progress += 3 + rand(0,2);
+        spawnParticles(this.playerX + rand(-2,2), this.playerY, 1, '#DDBB88', 0.5);
+      }
+      if (this.progress >= 35) {
+        this.qtePhase = 1;
+        this.score += 200;
+        spawnParticles(this.playerX, this.playerY-10, 10, '#FFD700', 2);
+      }
+    } else if (this.qtePhase === 1) {
+      // 抽翅: 按住空格/动作键
+      if (inputAction()) {
+        this.progress += 1.5;
+      } else {
+        this.progress += 0.3; // 缓慢自动推进
+        if (this.perfect) this.perfect = false;
+      }
+      if (this.progress >= 70) {
+        this.qtePhase = 2;
+        this.score += 150;
+        spawnParticles(this.playerX, this.playerY-5, 8, '#AAFFFF', 1.5);
+      }
+    } else if (this.qtePhase === 2) {
+      // 硬化: 纯等待，不能被打扰
+      this.progress += 0.8;
+      // 不能移动 (检测到移动就扣完美)
+      if (inputAny() && this.perfect) {
+        this.perfect = false;
+        this.score -= 20;
+      }
+      if (this.progress >= this.maxProgress) {
+        this.complete = true;
+        this.score += 300;
+        spawnParticles(this.playerX, this.playerY-10, 20, '#FFD700', 3);
+      }
+    }
+
+    // 威胁检测
+    this.threatTimer--;
+    if (this.threatTimer <= 0) {
+      this.threatLevel = randf(0.3, 0.9);
+      this.threatTimer = rand(50, 100);
+      if (this.threatLevel > 0.7 && this.qtePhase >= 1) {
+        // 高威胁时被打断
+        if (rand(0,100) < 40) {
+          this.interrupted = true;
+          this.interruptTimer = 0;
+          spawnParticles(this.playerX, this.playerY, 15, '#FF4444', 3);
+          triggerShake(8);
+        }
+      }
+    } else {
+      this.threatLevel = Math.max(0, this.threatLevel - 0.01);
+    }
+
+    this._prevLeft = inputLeft();
+    this._prevRight = inputRight();
+
+    updateParticles();
+  }
+
+  draw() {
+    this.playerX = GW/2;
+    this.playerY = GH/2;
+
+    // 背景: 树皮特写
+    for (let y = 0; y < GH; y++) {
+      const shade = Math.floor(50 + Math.sin(y*0.1)*10);
+      prect(0, y, GW, 1, `rgb(${Math.floor(shade*0.6)},${Math.floor(shade*0.35)},${Math.floor(shade*0.15)})`);
+    }
+    // 树皮纹理
+    for (let y = 0; y < GH; y += 16) {
+      prect(0, y, GW, 2, '#2A1508');
+      prect(0, y+8, GW, 1, '#3D2010');
+    }
+
+    // 树枝
+    prect(GW/2 - 20, GH/2 + 10, 40, 3, '#5D3A1A');
+    prect(GW/2 - 25, GH/2 + 13, 10, 2, '#4A2E14');
+
+    // 知了龟 (裂壳中)
+    const cx = GW/2, cy = GH/2;
+    if (this.qtePhase < 2) {
+      // 壳还在
+      prect(cx-3, cy-6, 7, 10, '#8B6914');
+      prect(cx-2, cy-5, 5, 8, '#A07818');
+      // 裂缝
+      if (this.progress > 10) {
+        const crackLen = Math.floor(this.progress / 35 * 8);
+        prect(cx, cy-5, 1, crackLen, '#FFD700');
+      }
+    } else {
+      // 成虫露出
+      drawCicadaAdult(cx-2, cy-5, this.frame);
+      // 壳在旁边
+      prect(cx+5, cy, 5, 7, '#8B6914');
+      ox.globalAlpha = 0.5;
+      prect(cx+6, cy+1, 3, 5, '#A07818');
+      ox.globalAlpha = 1;
+    }
+
+    drawParticles();
+
+    // 进度条
+    const progress = clamp(this.progress / this.maxProgress, 0, 1);
+    const barY = GH - 30;
+    prect(40, barY, GW-80, 10, '#111');
+    const barColor = this.qtePhase === 2 ? '#AAFFFF' : '#FFD700';
+    prect(41, barY+1, Math.floor((GW-82) * progress), 8, barColor);
+    const phaseNames = ['裂壳挣脱', '舒展翅膀', '等待硬化'];
+    ptextC(phaseNames[this.qtePhase], GW/2, barY - 2, '#AAA', 7);
+
+    // QTE 提示
+    if (this.qtePhase === 0) {
+      ptextC('交替按 ← → 挣脱外壳', GW/2, GH-50, '#FFDD88', 7);
+    } else if (this.qtePhase === 1) {
+      ptextC('按住 [空格] 舒展翅膀', GW/2, GH-50, '#88DDFF', 7);
+    } else if (this.qtePhase === 2) {
+      ptextC('保持静止...等待翅膀硬化', GW/2, GH-50, '#88FF88', 7);
+    }
+
+    // 威胁警告
+    if (this.threatLevel > 0.4) {
+      ox.globalAlpha = this.threatLevel * 0.3;
+      prect(0, 0, GW, GH, '#FF0000');
+      ox.globalAlpha = 1;
+      const aw = Math.floor(this.threatLevel * 60);
+      prect(GW-aw-5, 5, aw, 8, '#FF4444');
+      ptext('⚠ 有人在靠近!', GW-aw-30, 11, '#FF8888', 6);
+    }
+
+    if (this.interrupted) {
+      prect(0, 0, GW, GH, 'rgba(255,0,0,0.4)');
+      ptextC('蜕皮被打断！', GW/2, GH/2, '#FF4444', 14);
+    }
+    if (this.complete) {
+      prect(0, 0, GW, GH, 'rgba(0,0,0,0.4)');
+      ptextC('金蝉脱壳成功！', GW/2, GH/2 - 5, '#FFD700', 14);
+      ptextC('展翅高飞...', GW/2, GH/2 + 10, '#AAAAAA', 7);
+    }
+  }
+
+  onEnter() { this._prevLeft = true; this._prevRight = true; this._prevAction = true; }
+  onExit() {}
+}
+
+// ============================================================
+//  阶段四：展翅高飞
+// ============================================================
+class FlightScene {
+  constructor() {
+    this.frame = 0;
+    this.playerX = GW/2;
+    this.playerY = 160;
+    this.playerVX = 0;
+    this.playerVY = 0;
+    this.height = 0;
+    this.maxHeight = 400;
+    this.score = 0;
+    this.matesFound = 0;
+
+    // 粘竿
+    this.poles = [];
+    this.poleTimer = 0;
+
+    // 配偶 (其他飞行的蝉)
+    this.mates = [];
+    for (let i = 0; i < 3; i++) {
+      this.mates.push({
+        x: rand(30, GW-30),
+        y: rand(20, 120),
+        found: false
+      });
+    }
+
+    this.complete = false;
+    this.completeTimer = 0;
+    this._prevAction = true;
+  }
+
+  update(dt) {
+    this.frame++;
+    if (this.complete) {
+      this.completeTimer++;
+      if (this.completeTimer > 70) switchScene(ResultScene, {
+        stage: 4, scores: [sceneData.score1||0, sceneData.score2||0, sceneData.score3||0, this.score],
+        perfect: sceneData.perfect, matesFound: this.matesFound, flightHeight: this.height
+      });
+      return;
+    }
+
+    // 飞行操控
+    let mx = 0, my = 0;
+    if (inputUp())    my = -1.5;
+    if (inputDown())  my =  0.8;
+    if (inputLeft())  mx = -1.2;
+    if (inputRight()) mx =  1.2;
+
+    this.playerX += mx;
+    this.playerY += my;
+    // 上升自动加分
+    if (my < 0) {
+      this.height += Math.abs(my);
+      this.score = Math.floor(this.height * 1.5);
+    }
+    this.playerX = clamp(this.playerX, 10, GW-10);
+    this.playerY = clamp(this.playerY, 5, 180);
+    if (this.playerY < 30) this.height += 1; // 高空加成
+
+    // 粘竿
+    this.poleTimer++;
+    if (this.poleTimer > rand(20, 50)) {
+      this.poleTimer = 0;
+      this.poles.push({
+        x: this.playerX + rand(-30, 30),
+        y: 190,
+        vy: -2,
+        life: 40
+      });
+    }
+    for (let i = this.poles.length-1; i >= 0; i--) {
+      const p = this.poles[i];
+      p.y += p.vy;
+      p.life--;
+      if (Math.abs(p.x - this.playerX) < 6 && Math.abs(p.y - this.playerY) < 8) {
+        // 被粘住! 扣分但继续
+        spawnParticles(p.x, p.y, 5, '#FF6644', 2);
+        triggerShake(3);
+        this.poles.splice(i,1);
+        this.score -= 50;
+      }
+      if (p.y < 0 || p.life <= 0) this.poles.splice(i,1);
+    }
+
+    // 配偶
+    for (const m of this.mates) {
+      if (m.found) continue;
+      if (Math.abs(m.x - this.playerX) < 8 && Math.abs(m.y - this.playerY) < 8) {
+        m.found = true;
+        this.matesFound++;
+        this.score += 300;
+        spawnParticles(m.x, m.y, 10, '#FF88FF', 2);
+      }
+    }
+
+    // 天空高度足够时完成
+    if (this.height >= this.maxHeight) {
+      this.complete = true;
+      this.score += 500;
+      spawnParticles(this.playerX, this.playerY, 20, '#FFD700', 3);
+    }
+
+    updateParticles();
+  }
+
+  draw() {
+    // 天空渐变
+    for (let y = 0; y < GH; y++) {
+      const t = y / GH;
+      const r = Math.floor(20 + t * 30);
+      const g = Math.floor(20 + t * 50);
+      const b = Math.floor(60 + t * 150);
+      prect(0, y, GW, 1, `rgb(${r},${g},${Math.min(255,b)})`);
+    }
+
+    // 远方树冠 (随着高度上升变小)
+    const treeScale = clamp(1 - this.height / 500, 0.3, 1);
+    for (let i = 0; i < 8; i++) {
+      const tx = i * 42 - 5;
+      const th = Math.floor(50 * treeScale);
+      prect(tx, GH - th, 10 * treeScale, th, '#0a1a0a');
+      prect(tx - 3, GH - th, 16 * treeScale, 6 * treeScale, '#0d220d');
+    }
+
+    // 云
+    for (let i = 0; i < 5; i++) {
+      const cx = ((i * 70 + this.frame * 0.2) % (GW + 40)) - 20;
+      const cy = 20 + i * 30 + Math.sin(this.frame*0.01 + i)*5;
+      ox.globalAlpha = 0.4;
+      prect(cx, cy, 20, 6, '#FFFFFF');
+      prect(cx+3, cy-2, 14, 4, '#FFFFFF');
+      ox.globalAlpha = 1;
+    }
+
+    // 粘竿
+    for (const p of this.poles) {
+      prect(p.x - 1, p.y - 20, 2, 30, '#8B6914');
+      prect(p.x - 2, p.y - 22, 6, 4, '#FFD700'); // 竿头粘胶
+    }
+
+    // 配偶
+    for (const m of this.mates) {
+      if (m.found) continue;
+      drawCicadaAdult(m.x-2, m.y-2, this.frame + m.x);
+    }
+
+    // 玩家 (成虫)
+    drawCicadaAdult(this.playerX-2, this.playerY-2, this.frame);
+
+    drawParticles();
+
+    // HUD
+    ptext('高度:' + Math.floor(this.height) + 'm', 6, 10, '#FFFFFF', 7);
+    ptext('分:' + this.score, 6, 20, '#FFD700', 7);
+    ptext('🦗 x' + this.matesFound, GW-45, 10, '#FF88FF', 7);
+
+    // 进度
+    const progress = clamp(this.height / this.maxHeight, 0, 1);
+    prect(5, GH-12, GW-10, 6, '#111');
+    prect(6, GH-11, Math.floor((GW-12) * progress), 4, '#88AAFF');
+
+    if (this.complete) {
+      prect(0, 0, GW, GH, 'rgba(0,0,0,0.4)');
+      ptextC('飞向自由！', GW/2, GH/2, '#FFD700', 14);
+    }
+  }
+
+  onEnter() { this._prevAction = true; }
+  onExit() {}
+}
+
+// ============================================================
+//  结算场景
+// ============================================================
+class ResultScene {
+  constructor() {
+    this.frame = 0;
+    this.scores = sceneData.scores || [0,0,0,0];
+    this.stage = sceneData.stage || 1;
+    this.totalScore = this.scores.reduce((a,b) => a+b, 0);
+    this.entrySaved = false;
+    this._prevAction = true;
+  }
+
+  update(dt) {
+    this.frame++;
+
+    // 保存排行榜
+    if (!this.entrySaved && this.frame > 10) {
+      this.entrySaved = true;
+      const name = '玩家' + rand(100,999);
+      addToLeaderboard({
+        name,
+        highestStage: this.stage,
+        scores: this.scores,
+        totalScore: this.totalScore,
+        matesFound: sceneData.matesFound || 0,
+        perfect: sceneData.perfect || false
+      });
+    }
+
+    if (inputAction() && !this._prevAction && this.frame > 20) {
+      switchScene(TitleScene, {});
+    }
+    this._prevAction = inputAction();
+  }
+
+  draw() {
+    // 背景
+    for (let y = 0; y < GH; y++) {
+      prect(0, y, GW, 1, `rgb(${Math.floor(5+y*0.05)},${Math.floor(5+y*0.08)},${Math.floor(15+y*0.15)})`);
+    }
+
+    const stageNames = ['破土而出', '丛林攀爬', '金蝉脱壳', '展翅高飞'];
+    const stageEmojis = ['🥚', '🌳', '🦗', '✈️'];
+    const stageColors = ['#DDBB88', '#88CC88', '#FFD700', '#88AAFF'];
+
+    // 标题
+    const survived = this.stage >= 3;
+    const titleStr = survived ? '金蝉脱壳成功！' : '游戏结束';
+    ptextC(titleStr, GW/2, 20, survived ? '#FFD700' : '#CC8844', 12);
+
+    // 分段积分
+    let yy = 50;
+    for (let i = 0; i < 4; i++) {
+      const reached = i < this.stage || (i === this.stage - 1);
+      const stopHere = i === this.stage - 1;
+      const color = reached ? stageColors[i] : '#444444';
+      const score = this.scores[i] || 0;
+      const emoji = stageEmojis[i];
+      const name = stageNames[i];
+
+      ptext(emoji + ' ' + name, 50, yy, reached ? '#CCC' : '#555', 8);
+
+      if (reached) {
+        const barW = Math.floor(Math.min(score / 500, 1) * 100);
+        prect(150, yy-4, barW, 6, color);
+        ptext(score + '分', 255, yy, color, 7);
+        if (stopHere) {
+          ptext('◀ 止步于此', 255, yy+8, '#FF6644', 6);
+        }
+      } else {
+        ptext('———', 180, yy, '#333', 7);
+      }
+      yy += 18;
+    }
+
+    // 总分
+    yy += 6;
+    prect(40, yy-2, GW-80, 1, '#333');
+    yy += 8;
+    ptext('总  分', 50, yy, '#FFFFFF', 9);
+    ptext(this.totalScore + '', 180, yy, '#FFD700', 10);
+
+    // 额外信息
+    yy += 16;
+    if (sceneData.matesFound)  ptext('· 找到配偶 x' + sceneData.matesFound, 50, yy, '#FF88FF', 7);
+    if (sceneData.perfect)     ptext('· 完美蜕皮!', 50, yy+12, '#FFD700', 7);
+    if (sceneData.beamsDodged) ptext('· 躲避光束 x' + sceneData.beamsDodged, 50, yy+24, '#88CCFF', 7);
+
+    // 提示
+    if (this.frame > 40 && Math.floor(this.frame/25) % 2 === 0) {
+      ptextC('按空格返回主菜单', GW/2, GH-8, '#667766', 6);
+    }
+  }
+
+  onEnter() { this._prevAction = true; }
+  onExit() {}
+}
+
+// ============================================================
+//  排行榜场景
+// ============================================================
+class LeaderboardScene {
+  constructor() {
+    this.entries = loadLeaderboard();
+    this._prevAction = true;
+    this.frame = 0;
+  }
+
+  update(dt) {
+    this.frame++;
+    if ((inputAction() && !this._prevAction && this.frame > 15) || inputAny()) {
+      switchScene(TitleScene, {});
+    }
+    this._prevAction = inputAction();
+  }
+
+  draw() {
+    for (let y = 0; y < GH; y++) {
+      prect(0, y, GW, 1, `rgb(${Math.floor(3+y*0.03)},${Math.floor(3+y*0.05)},${Math.floor(10+y*0.12)})`);
+    }
+
+    ptextC('🏆 排行榜', GW/2, 16, '#FFD700', 10);
+
+    const stageEmojis = ['🥚', '🌳', '🦗', '✈️'];
+    const stageLabels = ['出土', '攀爬', '蜕壳', '飞行'];
+
+    let yy = 30;
+    let currentStage = -1;
+
+    for (let i = 0; i < Math.min(this.entries.length, 8); i++) {
+      const e = this.entries[i];
+      if (e.highestStage !== currentStage) {
+        currentStage = e.highestStage;
+        if (yy > 30) yy += 4;
+        prect(10, yy, GW-20, 1, '#222');
+        yy += 4;
+        ptext(stageEmojis[currentStage-1] + ' ' + stageLabels[currentStage-1] + '阶段', 15, yy, '#888', 7);
+        yy += 10;
+      }
+
+      const rank = i + 1;
+      const rankColor = rank === 1 ? '#FFD700' : rank <= 3 ? '#CCC' : '#888';
+      const stageScore = e.scores[e.highestStage - 1] || 0;
+      ptext(rank + '.', 15, yy, rankColor, 7);
+      ptext(e.name, 30, yy, '#CCC', 7);
+      // 分数 (该阶段积分)
+      ptext(stageScore + '分', 110, yy, '#FFD700', 7);
+      // 总分的简化显示
+      const miniBar = Math.floor(Math.min((e.totalScore||0) / 1500, 1) * 80);
+      prect(160, yy-3, miniBar, 6, '#333');
+      ptext((e.totalScore||0)+'', 245, yy, '#666', 6);
+
+      yy += 12;
+      if (yy > GH - 25) break;
+    }
+
+    if (this.entries.length === 0) {
+      ptextC('暂无记录', GW/2, GH/2, '#555', 8);
+      ptextC('完成一局游戏后出现', GW/2, GH/2+12, '#444', 6);
+    }
+
+    ptextC('按任意键返回', GW/2, GH-8, '#555', 6);
+  }
+
+  onEnter() { this._prevAction = true; }
+  onExit() {}
+}
+
+// ============================================================
+//  主循环
+// ============================================================
+let lastTime = 0;
+
+function gameLoop(timestamp) {
+  requestAnimationFrame(gameLoop);
+
+  if (!lastTime) lastTime = timestamp;
+  let dt = Math.min((timestamp - lastTime) / 16.67, 3);
+  lastTime = timestamp;
+
+  // 屏幕震动衰减
+  if (screenShake > 0) {
+    screenShake = Math.max(0, screenShake - 0.3);
+  }
+
+  // 更新
+  if (currentScene) {
+    currentScene.update(dt);
+  }
+
+  // 渲染到离屏画布
+  ox.clearRect(0, 0, GW, GH);
+
+  let shakeX = 0, shakeY = 0;
+  if (screenShake > 0) {
+    shakeX = (Math.random() - 0.5) * screenShake * 2;
+    shakeY = (Math.random() - 0.5) * screenShake * 2;
+  }
+
+  if (currentScene) {
+    currentScene.draw();
+  }
+
+  // 放大到主画布
+  ctx.clearRect(0, 0, GW*SCALE, GH*SCALE);
+  ctx.drawImage(off, shakeX, shakeY, GW, GH, 0, 0, GW*SCALE, GH*SCALE);
+}
+
+// ── Canvas 点击检测 ───────────────────────────────────────────
+canvas.addEventListener('click', function(e) {
+  const rect = canvas.getBoundingClientRect();
+  const sx = (e.clientX - rect.left) / rect.width;  // 0-1
+  const sy = (e.clientY - rect.top) / rect.height;   // 0-1
+  const gx = sx * GW;
+  const gy = sy * GH;
+
+  if (currentScene instanceof TitleScene) {
+    // 开始游戏按钮: GW/2-40, 155, 80, 13
+    if (gx >= GW/2 - 40 && gx <= GW/2 + 40 && gy >= 153 && gy <= 168) {
+      switchScene(DigScene, {});
+    }
+    // 排行榜按钮: GW/2-40, 172, 80, 13
+    if (gx >= GW/2 - 40 && gx <= GW/2 + 40 && gy >= 170 && gy <= 185) {
+      switchScene(LeaderboardScene, {});
+    }
+  }
+
+  if (currentScene instanceof ResultScene && currentScene.frame > 20) {
+    switchScene(TitleScene, {});
+  }
+
+  if (currentScene instanceof LeaderboardScene && currentScene.frame > 15) {
+    switchScene(TitleScene, {});
+  }
+});
+
+// ── 键盘快捷键 ──────────────────────────────────────────────
+window.addEventListener('keydown', function(e) {
+  // L键查看排行榜 (仅标题场景)
+  if (e.key === 'l' || e.key === 'L') {
+    if (currentScene instanceof TitleScene) {
+      switchScene(LeaderboardScene, {});
+    }
+  }
+  // R键重新开始 (游戏场景)
+  if (e.key === 'r' || e.key === 'R') {
+    if (currentScene instanceof ResultScene) {
+      switchScene(TitleScene, {});
+    }
+  }
+  // ESC 返回标题
+  if (e.key === 'Escape') {
+    if (currentScene instanceof ResultScene || currentScene instanceof LeaderboardScene) {
+      switchScene(TitleScene, {});
+    }
+  }
+});
+
+// ── 启动 ────────────────────────────────────────────────────
+switchScene(TitleScene, {});
+requestAnimationFrame(gameLoop);
+
+console.log('🦗 金蝉脱壳 · Golden Escape');
+console.log('  操作: 方向键/WASD 移动, 空格 动作');
+console.log('  标题画面: 鼠标点击按钮 / 空格开始 / L键排行榜');
+console.log('  游戏中: R键返回标题 / ESC返回标题');
+console.log('  阶段一: 向上挖掘出土');
+console.log('  阶段二: 爬树躲避手电光');
+console.log('  阶段三: QTE蜕皮 - 交替按← →裂壳, 按住空格展翅');
+console.log('  阶段四: 展翅飞翔 - 飞到400米高度通关');
+</script>
+</body>
+</html>
